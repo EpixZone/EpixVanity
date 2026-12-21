@@ -1,15 +1,22 @@
 """Configuration management for Epix blockchain parameters."""
 
 from typing import Dict, Any, Optional
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic.alias_generators import to_camel
 
 
-class Bip44Config(BaseModel):
+class _ChainModel(BaseModel):
+    # The documented chain JSON uses camelCase. Internal worker messages use
+    # snake_case. Both must select the very same account prefix.
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+class Bip44Config(_ChainModel):
     """BIP44 configuration for Epix."""
     coin_type: int = Field(60, description="BIP44 coin type")
 
 
-class Bech32Config(BaseModel):
+class Bech32Config(_ChainModel):
     """Bech32 configuration for Epix addresses."""
     bech32_prefix_acc_addr: str = Field("epix", description="Account address prefix")
     bech32_prefix_acc_pub: str = Field("epixpub", description="Account public key prefix")
@@ -19,7 +26,7 @@ class Bech32Config(BaseModel):
     bech32_prefix_cons_pub: str = Field("epixvalconspub", description="Consensus public key prefix")
 
 
-class Currency(BaseModel):
+class Currency(_ChainModel):
     """Currency configuration."""
     coin_denom: str = Field("EPIX", description="Coin denomination")
     coin_minimal_denom: str = Field("aepix", description="Minimal coin denomination")
@@ -28,7 +35,7 @@ class Currency(BaseModel):
     coin_image_url: Optional[str] = Field(None, description="Coin image URL")
 
 
-class GasPriceStep(BaseModel):
+class GasPriceStep(_ChainModel):
     """Gas price step configuration."""
     low: float = Field(0.01, description="Low gas price")
     average: float = Field(0.025, description="Average gas price")
@@ -40,7 +47,7 @@ class FeeCurrency(Currency):
     gas_price_step: GasPriceStep = Field(default_factory=GasPriceStep)
 
 
-class EpixConfig(BaseModel):
+class EpixConfig(_ChainModel):
     """Complete Epix blockchain configuration."""
     
     chain_id: str = Field("epix_1917-1", description="Chain ID")
@@ -61,14 +68,14 @@ class EpixConfig(BaseModel):
         description="Supported features"
     )
     
-    @validator('chain_id')
+    @field_validator('chain_id')
     def validate_chain_id(cls, v: str) -> str:
         """Validate chain ID format."""
         if not v or not isinstance(v, str):
             raise ValueError("Chain ID must be a non-empty string")
         return v
     
-    @validator('bech32_config')
+    @field_validator('bech32_config')
     def validate_bech32_config(cls, v: Bech32Config) -> Bech32Config:
         """Validate bech32 configuration."""
         if not v.bech32_prefix_acc_addr:

@@ -13,12 +13,14 @@ class TestPatternValidator:
     
     def test_validate_pattern_prefix(self):
         """Test prefix pattern validation."""
-        assert self.validator.validate_pattern("abc", PatternType.PREFIX)
-        assert self.validator.validate_pattern("123", PatternType.PREFIX)
+        assert self.validator.validate_pattern("ace", PatternType.PREFIX)
+        assert self.validator.validate_pattern("234", PatternType.PREFIX)
         assert self.validator.validate_pattern("test", PatternType.PREFIX)
         
-        # Invalid characters
-        assert not self.validator.validate_pattern("ABC", PatternType.PREFIX)  # Uppercase
+        # Validation folds case, but the data alphabet still excludes b and 1.
+        assert self.validator.validate_pattern("ACE", PatternType.PREFIX)
+        assert not self.validator.validate_pattern("ABC", PatternType.PREFIX)
+        assert not self.validator.validate_pattern("123", PatternType.PREFIX)
         assert not self.validator.validate_pattern("1bi", PatternType.PREFIX)  # Contains 'b', 'i'
         assert not self.validator.validate_pattern("o0", PatternType.PREFIX)   # Contains 'o'
     
@@ -27,8 +29,7 @@ class TestPatternValidator:
         assert self.validator.validate_pattern("xyz", PatternType.SUFFIX)
         assert self.validator.validate_pattern("789", PatternType.SUFFIX)
         
-        # Invalid characters
-        assert not self.validator.validate_pattern("XYZ", PatternType.SUFFIX)
+        assert self.validator.validate_pattern("XYZ", PatternType.SUFFIX)
         assert not self.validator.validate_pattern("1o", PatternType.SUFFIX)
     
     def test_validate_pattern_contains(self):
@@ -36,8 +37,7 @@ class TestPatternValidator:
         assert self.validator.validate_pattern("test", PatternType.CONTAINS)
         assert self.validator.validate_pattern("456", PatternType.CONTAINS)
         
-        # Invalid characters
-        assert not self.validator.validate_pattern("TEST", PatternType.CONTAINS)
+        assert self.validator.validate_pattern("TEST", PatternType.CONTAINS)
         assert not self.validator.validate_pattern("bi", PatternType.CONTAINS)
     
     def test_validate_pattern_regex(self):
@@ -52,10 +52,10 @@ class TestPatternValidator:
     
     def test_create_pattern(self):
         """Test pattern creation."""
-        pattern = self.validator.create_pattern("abc", PatternType.PREFIX)
+        pattern = self.validator.create_pattern("ace", PatternType.PREFIX)
         
         assert isinstance(pattern, Pattern)
-        assert pattern.pattern == "abc"
+        assert pattern.pattern == "ace"
         assert pattern.pattern_type == PatternType.PREFIX
         assert not pattern.case_sensitive
         
@@ -85,27 +85,27 @@ class TestPatternValidator:
     
     def test_matches_pattern_prefix(self):
         """Test prefix pattern matching."""
-        pattern = Pattern("abc", PatternType.PREFIX)
+        pattern = Pattern("ace", PatternType.PREFIX)
         
-        assert self.validator.matches_pattern("epixabc123", pattern)
-        assert self.validator.matches_pattern("epixabcdef", pattern)
-        assert not self.validator.matches_pattern("epix123abc", pattern)
-        assert not self.validator.matches_pattern("epixdef123", pattern)
+        assert self.validator.matches_pattern("epix1ace234", pattern)
+        assert self.validator.matches_pattern("epix1acedef", pattern)
+        assert not self.validator.matches_pattern("epix123ace", pattern)
+        assert not self.validator.matches_pattern("epix1def234", pattern)
     
     def test_matches_pattern_suffix(self):
         """Test suffix pattern matching."""
         pattern = Pattern("xyz", PatternType.SUFFIX)
         
         assert self.validator.matches_pattern("epix123xyz", pattern)
-        assert self.validator.matches_pattern("epixabcxyz", pattern)
-        assert not self.validator.matches_pattern("epixxyza123", pattern)
-        assert not self.validator.matches_pattern("epix123abc", pattern)
+        assert self.validator.matches_pattern("epix1acexyz", pattern)
+        assert not self.validator.matches_pattern("epix1xyza234", pattern)
+        assert not self.validator.matches_pattern("epix123ace", pattern)
     
     def test_matches_pattern_contains(self):
         """Test contains pattern matching."""
         pattern = Pattern("test", PatternType.CONTAINS)
         
-        assert self.validator.matches_pattern("epixtest123", pattern)
+        assert self.validator.matches_pattern("epix1test234", pattern)
         assert self.validator.matches_pattern("epix123test", pattern)
         assert self.validator.matches_pattern("epix1test23", pattern)
         assert not self.validator.matches_pattern("epix123456", pattern)
@@ -114,10 +114,10 @@ class TestPatternValidator:
         """Test regex pattern matching."""
         pattern = Pattern("^[0-9]{3}", PatternType.REGEX)
         
-        assert self.validator.matches_pattern("epix123abc", pattern)
+        assert self.validator.matches_pattern("epix1234ace", pattern)
         assert self.validator.matches_pattern("epix456def", pattern)
-        assert not self.validator.matches_pattern("epixabc123", pattern)
-        assert not self.validator.matches_pattern("epix12abc", pattern)  # Only 2 digits
+        assert not self.validator.matches_pattern("epix1ace234", pattern)
+        assert not self.validator.matches_pattern("epix123ace", pattern)  # Only two data digits
     
     def test_matches_pattern_case_sensitive(self):
         """Test case-sensitive pattern matching."""
@@ -125,30 +125,30 @@ class TestPatternValidator:
         pattern_ci = Pattern("Test", PatternType.CONTAINS, case_sensitive=False)
         
         # Case sensitive - exact match required
-        assert self.validator.matches_pattern("epixTest123", pattern_cs)
-        assert not self.validator.matches_pattern("epixtest123", pattern_cs)
-        assert not self.validator.matches_pattern("epixTEST123", pattern_cs)
+        assert self.validator.matches_pattern("epix1Test234", pattern_cs)
+        assert not self.validator.matches_pattern("epix1test234", pattern_cs)
+        assert not self.validator.matches_pattern("epix1TEST234", pattern_cs)
         
         # Case insensitive - any case matches
-        assert self.validator.matches_pattern("epixTest123", pattern_ci)
-        assert self.validator.matches_pattern("epixtest123", pattern_ci)
-        assert self.validator.matches_pattern("epixTEST123", pattern_ci)
+        assert self.validator.matches_pattern("epix1Test234", pattern_ci)
+        assert self.validator.matches_pattern("epix1test234", pattern_ci)
+        assert self.validator.matches_pattern("epix1TEST234", pattern_ci)
     
     def test_estimate_difficulty(self):
         """Test difficulty estimation."""
         # Prefix patterns
-        diff_3 = self.validator.estimate_difficulty("abc", PatternType.PREFIX)
-        diff_4 = self.validator.estimate_difficulty("abcd", PatternType.PREFIX)
+        diff_3 = self.validator.estimate_difficulty("ace", PatternType.PREFIX)
+        diff_4 = self.validator.estimate_difficulty("aced", PatternType.PREFIX)
         assert diff_4 > diff_3
         
         # Contains should be easier than prefix/suffix
-        diff_contains = self.validator.estimate_difficulty("abc", PatternType.CONTAINS)
-        diff_prefix = self.validator.estimate_difficulty("abc", PatternType.PREFIX)
+        diff_contains = self.validator.estimate_difficulty("ace", PatternType.CONTAINS)
+        diff_prefix = self.validator.estimate_difficulty("ace", PatternType.PREFIX)
         assert diff_contains < diff_prefix
     
     def test_get_pattern_info(self):
         """Test pattern information retrieval."""
-        pattern = Pattern("abc", PatternType.PREFIX)
+        pattern = Pattern("ace", PatternType.PREFIX)
         info = self.validator.get_pattern_info(pattern)
         
         assert "pattern" in info
@@ -157,7 +157,7 @@ class TestPatternValidator:
         assert "estimated_attempts" in info
         assert "difficulty_description" in info
         
-        assert info["pattern"] == "abc"
+        assert info["pattern"] == "ace"
         assert info["type"] == "prefix"
         assert not info["case_sensitive"]
         assert isinstance(info["estimated_attempts"], int)
@@ -197,5 +197,5 @@ class TestPatternValidator:
         # Should be lowercase
         assert charset == charset.lower()
         
-        # Should have expected length (32 characters total - 4 excluded = 28)
-        assert len(charset) == 28
+        # 36 lowercase letters and digits, excluding four characters.
+        assert len(charset) == len(set(charset)) == 32
