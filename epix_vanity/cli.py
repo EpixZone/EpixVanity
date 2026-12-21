@@ -13,6 +13,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TimeEl
 from rich.panel import Panel
 from rich.text import Text
 
+from .xite_cli import xite
 from .core.config import EpixConfig
 from .core.generator import VanityGenerator
 from .utils.patterns import Pattern, PatternType, PatternValidator
@@ -35,7 +36,7 @@ console = Console()
 @click.option('--config', type=click.Path(exists=True), help='Configuration file path')
 @click.pass_context
 def cli(ctx: click.Context, verbose: bool, log_file: Optional[str], config: Optional[str]):
-    """EpixVanity - High-performance vanity address generator for Epix blockchain."""
+    """Generate Epix wallet addresses or native EpixNet Xite addresses."""
     
     # Setup logging
     log_level = "DEBUG" if verbose else "INFO"
@@ -88,7 +89,7 @@ def generate(
     output: Optional[str],
     output_format: str
 ):
-    """Generate a vanity address matching the specified pattern."""
+    """Generate a blockchain wallet address matching the specified pattern."""
     
     config = ctx.obj['config']
     logger = ctx.obj['logger']
@@ -382,6 +383,9 @@ def save_result(result, output_path: str, format_type: str, pattern: str) -> Non
             f.write(f"Attempts: {result.attempts:,}\n")
             f.write(f"Time Elapsed: {result.elapsed_time:.2f}s\n")
             f.write(f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+
+
+cli.add_command(xite)
 
 
 def main():

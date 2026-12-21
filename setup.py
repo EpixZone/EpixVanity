@@ -35,6 +35,7 @@ setup(
     python_requires=">=3.8",
     install_requires=requirements,
     extras_require={
+        "xite": ["cryptography>=49", "embit>=0.8,<0.9"],
         "gpu": ["pycuda>=2023.1", "pyopencl>=2023.1.4"],
         "dev": ["pytest>=7.4.0", "pytest-cov>=4.1.0", "black>=23.12.0", "flake8>=6.1.0", "mypy>=1.8.0"],
     },
