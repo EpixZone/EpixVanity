@@ -10,13 +10,15 @@ import subprocess
 from embit.bip32 import HDKey
 
 from .crypto import EpixCrypto
-from .xite import XiteKeyPair, account_address
+from .xite import XiteKeyPair, account_address, auth_index
 
 
 def _user_record(pair: XiteKeyPair) -> dict:
     # Match epix_user::User::xite_data. This auth key is distinct from the
     # signing key and is never used to sign the public manifest.
-    index = int.from_bytes(pair.address.encode("ascii"), "big") % 100_000_000
+    index = auth_index(pair.address)
+    if pair.address_index == index:
+        raise ValueError("The Xite owner and authentication keys must be distinct")
     auth = HDKey.from_seed(pair.master_seed).child(index).secret
     crypto = EpixCrypto()
     return {
@@ -60,8 +62,14 @@ def _check_signed_root(path: Path, pair: XiteKeyPair) -> None:
         "secp256k1": base64.b64encode(pair.secp256k1).decode("ascii"),
         "ml_dsa_65": base64.b64encode(pair.ml_dsa_65).decode("ascii"),
     }
+    if pair.address_index is None:
+        valid_index = "address_index" not in manifest
+    else:
+        index = manifest.get("address_index")
+        valid_index = type(index) is int and index == pair.address_index
     if (
-        manifest.get("address") != pair.address
+        not valid_index
+        or manifest.get("address") != pair.address
         or manifest.get("inner_path") != "content.json"
         or manifest.get("epix_publisher") != expected
         or not manifest.get("signs", {}).get(pair.address, "").startswith("hybrid-v1:")
@@ -84,9 +92,11 @@ def initialize_profile(pair: XiteKeyPair, directory: Path, server: Path) -> Path
 
         site = directory / "data" / pair.address
         site.mkdir(mode=0o700, parents=True)
-        # The owner is independent of profile HD indices. Publishing a made-up
-        # address_index would give a false promise of seed-only recovery.
         draft = {"address": pair.address, "title": "My new Xite", "files": {}}
+        # EpixNet covers the recovery index with both owner signatures.
+        # Existing v1 backups have independent keys and no derivation index.
+        if pair.address_index is not None:
+            draft["address_index"] = pair.address_index
         root = site / "content.json"
         root.write_text(json.dumps(draft), encoding="utf-8")
         (site / "index.html").write_text(

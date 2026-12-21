@@ -107,3 +107,52 @@ def test_public_key_requires_valid_compressed_secp256k1(invalid):
 def test_public_key_requires_exact_ml_dsa_65_encoding(invalid):
     with pytest.raises(ValueError, match="ML-DSA-65"):
         xite_address(COMPRESSED, invalid)
+
+
+@pytest.mark.parametrize(
+    "index,account,address",
+    [
+        (
+            0,
+            "epix1axwat7np6kyqpadh5ju9kq0djw4m9e8wqry7wp",
+            "epix1r6u4l24g4sj8uf70zjcf50jsdxcdx80gxsq0wzrq8jp2f6xafrfqjdqg2u",
+        ),
+        (
+            42,
+            "epix162gu2ht5ky5jg4uw75he6dprmqk32jd25u54jc",
+            "epix14w3t4pff6nafjwyvf30cnevupryzzda0yqedx0ah6706msp78r7qawpe8k",
+        ),
+        (
+            99_999_999,
+            "epix1mpujlk5fety547h7lwp207nztcgkwxmr9wvlug",
+            "epix1g22qt898chljt0g2nfc4dcdy6w57x05whlwk9zrwrtjyz6m5ajwq2a48lr",
+        ),
+    ],
+)
+def test_epixnet_indexed_recovery_vectors(index, account, address):
+    # Computed with the Rust epix-crypt implementation at bea14712 using
+    # hd_privatekey(&"02".repeat(32), index) and new_xite_address.
+    pair = XiteKeyPair.from_seed(MASTER, index)
+    assert pair.address_index == index
+    assert pair.owner_account == account
+    assert pair.address == address
+
+
+@pytest.mark.parametrize("index", [-1, 100_000_000, 2**32, None, True, False, 1.0, "42"])
+def test_recovery_index_is_not_coerced_or_wrapped(index):
+    with pytest.raises(ValueError, match="address_index"):
+        XiteKeyPair.from_seed(MASTER, index)
+
+
+def test_generated_owner_does_not_share_the_auth_child(monkeypatch):
+    from epix_vanity.core import xite
+
+    # Model a rare collision without depending on the random choices made
+    # inside the HD key library.
+    indices = iter((42, 43))
+    monkeypatch.setattr(xite, "_new_secret", lambda: MASTER)
+    monkeypatch.setattr(xite.secrets, "randbelow", lambda limit: next(indices))
+    monkeypatch.setattr(xite, "auth_index", lambda address: 42)
+    pair = XiteKeyPair.generate()
+    assert pair.address_index == 43
+    assert pair == XiteKeyPair.from_seed(MASTER, 43)

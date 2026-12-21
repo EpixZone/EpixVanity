@@ -1,5 +1,6 @@
 """Exercise Xite publishing and backup handling without a production profile."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,23 @@ def invoke(args, answers=""):
 def assert_redacted(output, pair):
     for secret in [pair.master_seed.hex(), pair.private_key.hex(), PASSWORD]:
         assert secret not in output
+
+
+def test_default_generation_creates_an_indexed_backup(tmp_path):
+    path = tmp_path / "native.epixkey"
+    # Match one arbitrary character so the real generator runs exactly once.
+    result = invoke(
+        ["generate", "^.", "--type", "regex", "--max-attempts", "1", "-o", str(path)], CONFIRM
+    )
+    assert result.exit_code == 0, result.output
+    blob = path.read_text("ascii").strip()
+    assert blob.startswith("epix-xite-v2:")
+    pair = open_backup(blob, PASSWORD)
+    assert type(pair.address_index) is int
+    assert XiteKeyPair.from_seed(pair.master_seed, pair.address_index).address == pair.address
+    assert pair.address in result.output
+    assert blob not in result.output
+    assert_redacted(result.output, pair)
 
 
 def test_file_prefix_and_no_overwrite(pair, tmp_path):
@@ -130,6 +148,45 @@ def test_no_overwrite_or_partial_profiles(tmp_path, pair, monkeypatch):
     assert not empty.exists()
 
 
+def test_init_rejects_shared_auth_and_owner_index(tmp_path, monkeypatch):
+    from epix_vanity.core import xite_profile
+
+    pair = XiteKeyPair.from_seed(bytes([2]) * 32, 42)
+    monkeypatch.setattr(xite_profile, "auth_index", lambda address: pair.address_index)
+    folder = tmp_path / "collision"
+    with pytest.raises(ValueError, match="must be distinct"):
+        initialize_profile(pair, folder, Path(__file__))
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("index", [None, 1, False, 0.0])
+def test_init_rejects_missing_or_changed_recovery_index(index, tmp_path, monkeypatch):
+    pair = XiteKeyPair.from_seed(bytes([2]) * 32, 0)
+    folder = tmp_path / "invalid"
+    path = folder / "data" / pair.address / "content.json"
+
+    def wrong_index(command, **kwargs):
+        if command[-2] != "siteSign":
+            return
+        draft = json.loads(path.read_text("utf-8"))
+        assert draft.pop("address_index") == 0
+        if index is not None:
+            draft["address_index"] = index
+        draft["inner_path"] = "content.json"
+        draft["epix_publisher"] = {
+            "v": 2,
+            "secp256k1": base64.b64encode(pair.secp256k1).decode("ascii"),
+            "ml_dsa_65": base64.b64encode(pair.ml_dsa_65).decode("ascii"),
+        }
+        draft["signs"] = {pair.address: "hybrid-v1:fixture"}
+        path.write_text(json.dumps(draft), encoding="ascii")
+
+    monkeypatch.setattr(subprocess, "run", wrong_index)
+    with pytest.raises(ValueError, match="did not confirm"):
+        initialize_profile(pair, folder, Path(__file__))
+    assert not folder.exists()
+
+
 def test_bad_backup_never_invokes_the_server(tmp_path, pair, monkeypatch):
     import sys
 
@@ -144,14 +201,36 @@ def test_bad_backup_never_invokes_the_server(tmp_path, pair, monkeypatch):
     assert not (tmp_path / "empty").exists()
 
 
-@pytest.mark.skipif(not os.getenv("EPIX_SERVER"), reason="Set EPIX_SERVER to the #887 epix-server")
-def test_live_epixnet_restore_and_resign(tmp_path):
-    server = Path(os.environ["EPIX_SERVER"]).resolve(strict=True)
+@pytest.fixture
+def server():
+    if not os.getenv("EPIX_SERVER"):
+        pytest.skip("Set EPIX_SERVER to the #887 epix-server")
+    return Path(os.environ["EPIX_SERVER"]).resolve(strict=True)
+
+
+def run_server(server, folder, *args):
+    # siteCreate writes the owner private key to stdout. Do not capture it
+    # in test diagnostics, even for this disposable profile.
+    subprocess.run(
+        [str(server), "--data-dir", str(folder), *args],
+        cwd=folder,
+        env={**os.environ, "EPIX_DATA_DIR": str(folder)},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=90,
+    )
+
+
+def test_live_epixnet_restore_and_resign(tmp_path, server):
     path = tmp_path / "publisher"
     result = invoke(["generate", "q", "-o", str(path), "--max-attempts", "2048"], CONFIRM)
     assert result.exit_code == 0, result.output
     blob = path.read_text("ascii").strip()
+    assert blob.startswith("epix-xite-v2:")
     keys = open_backup(blob, PASSWORD)
+    assert type(keys.address_index) is int
     assert keys.address.startswith("epix1q")
     assert_redacted(result.output, keys)
 
@@ -172,13 +251,7 @@ def test_live_epixnet_restore_and_resign(tmp_path):
     site = initialize(restored, [], blob + "\n" + PASSWORD + "\n")
     (site / "index.html").write_text("<h1>Second update from a restored backup</h1>")
     for command in ("siteSign", "siteVerify"):
-        subprocess.run(
-            [str(server), "--data-dir", str(restored), command, keys.address],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            check=True,
-            timeout=90,
-        )
+        run_server(server, restored, command, keys.address)
     text = (site / "content.json").read_text()
     assert_redacted(text, keys)
     updated = json.loads(text)
@@ -188,7 +261,59 @@ def test_live_epixnet_restore_and_resign(tmp_path):
     assert updated["files"] != original["files"]
     assert updated["signs"][keys.address].startswith("hybrid-v1:")
     assert updated["signs"] != original["signs"]
-    assert "address_index" not in updated
+    assert updated["address_index"] == original["address_index"] == keys.address_index
+    recovered = XiteKeyPair.from_seed(keys.master_seed, updated["address_index"])
+    assert recovered.address == updated["address"]
+
+
+def test_live_recover_epixnet_created_xite_from_seed_and_signed_index(tmp_path, server):
+    """Use the Rust implementation as the independent source of both keys."""
+    source = tmp_path / "EpixNet profile"
+    source.mkdir()
+    run_server(server, source, "siteCreate")
+    users = json.loads((source / "private" / "users.json").read_text("utf-8"))
+    master_address, user = next(iter(users.items()))
+    seed = bytes.fromhex(user["master_seed"])
+    # The signed index and seed must suffice. Ignore the saved owner key.
+    roots = (source / "data").glob("epix1*/content.json")
+    original = next(
+        root
+        for root in (json.loads(path.read_text("utf-8")) for path in roots)
+        if "address_index" in root
+    )
+    run_server(server, source, "siteVerify", original["address"])
+    recovered = XiteKeyPair.from_seed(seed, original["address_index"])
+    assert recovered.master_address == master_address
+    assert recovered.address == original["address"]
+    assert original["epix_publisher"] == {
+        "v": 2,
+        "secp256k1": base64.b64encode(recovered.secp256k1).decode("ascii"),
+        "ml_dsa_65": base64.b64encode(recovered.ml_dsa_65).decode("ascii"),
+    }
+    site = initialize_profile(recovered, tmp_path / "recovered", server)
+    restored = json.loads((site / "content.json").read_text("utf-8"))
+    assert restored["address_index"] == original["address_index"]
+    assert restored["epix_publisher"] == original["epix_publisher"]
+
+
+def test_live_legacy_backup_preserves_independent_owner(tmp_path, server, pair):
+    backup = tmp_path / "legacy.epixkey"
+    blob = seal_backup(pair, PASSWORD)
+    assert blob.startswith("epix-xite-v1:")
+    backup.write_text(blob + "\n", encoding="ascii")
+    folder = tmp_path / "legacy profile"
+    result = invoke(
+        ["init", "--backup", str(backup), "--data-dir", str(folder), "--server", str(server)],
+        PASSWORD + "\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert_redacted(result.output, pair)
+    assert blob not in result.output
+    site = folder / "data" / pair.address
+    manifest = json.loads((site / "content.json").read_text("utf-8"))
+    assert manifest["epix_publisher"]["v"] == 2
+    assert manifest["signs"][pair.address].startswith("hybrid-v1:")
+    assert "address_index" not in manifest
 
 
 def test_native_format_is_independent_of_chain_config(tmp_path, pair):

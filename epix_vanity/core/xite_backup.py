@@ -11,16 +11,22 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from .xite import XiteKeyPair
 
 BACKUP_PREFIX = "epix-xite-v1:"
+INDEXED_PREFIX = "epix-xite-v2:"
 MAX_PASSWORD_BYTES = 1024
 
-# Version 1 authenticates the entire ASCII header, including both colons.
-# The 108-byte body is salt (16), nonce (12), ciphertext (64), GCM tag (16).
+# Both versions authenticate the complete ASCII header. After the 16-byte
+# salt and 12-byte nonce, v1 encrypts two 32-byte secrets and v2 encrypts
+# a 32-byte seed and 4-byte index. The last 16 bytes are the GCM tag.
 _SALT_SIZE = 16
 _NONCE_SIZE = 12
 _HEADER_SIZE = len(BACKUP_PREFIX) + 63 + 1
-BACKUP_LENGTH = _HEADER_SIZE + 144
+BACKUP_LENGTH = _HEADER_SIZE + 144  # v1, also the maximum input length
+INDEXED_LENGTH = _HEADER_SIZE + 108
 _ADDRESS = r"epix1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}"
-_LINE = re.compile(rf"{BACKUP_PREFIX}({_ADDRESS}):([A-Za-z0-9_-]{{144}})")
+_FORMATS = {
+    BACKUP_LENGTH: re.compile(rf"{BACKUP_PREFIX}({_ADDRESS}):([A-Za-z0-9_-]{{144}})"),
+    INDEXED_LENGTH: re.compile(rf"{INDEXED_PREFIX}({_ADDRESS}):([A-Za-z0-9_-]{{107}}=)"),
+}
 _OPEN_ERROR = "Invalid Xite backup or password"
 
 
@@ -40,7 +46,7 @@ def _cipher(password: str, salt: bytes) -> AESGCM:
 
 
 def seal_backup(pair: XiteKeyPair, password: str) -> str:
-    """Encrypt only this Xite's isolated seed and secp256k1 private key."""
+    """Encrypt the isolated seed and its index, or both secrets for v1."""
     address = pair.address
     if (
         len(pair.master_seed) != 32
@@ -48,31 +54,40 @@ def seal_backup(pair: XiteKeyPair, password: str) -> str:
         or not re.fullmatch(_ADDRESS, address)
     ):
         raise ValueError("Invalid Xite key pair")
-    header = f"{BACKUP_PREFIX}{address}:"
+    if pair.address_index is None:
+        prefix, owner = BACKUP_PREFIX, pair.private_key
+    else:
+        prefix, owner = INDEXED_PREFIX, pair.address_index.to_bytes(4, "big")
+    header = f"{prefix}{address}:"
     salt = secrets.token_bytes(_SALT_SIZE)
     nonce = secrets.token_bytes(_NONCE_SIZE)
     ciphertext = _cipher(password, salt).encrypt(
-        nonce, pair.master_seed + pair.private_key, header.encode("ascii")
+        nonce, pair.master_seed + owner, header.encode("ascii")
     )
     return header + base64.urlsafe_b64encode(salt + nonce + ciphertext).decode("ascii")
 
 
 def open_backup(blob: str, password: str) -> XiteKeyPair:
     """Authenticate the version, address and keys before returning a publisher."""
-    if not isinstance(blob, str) or len(blob) != BACKUP_LENGTH:
+    if not isinstance(blob, str) or len(blob) not in _FORMATS:
         raise ValueError(_OPEN_ERROR)
-    match = _LINE.fullmatch(blob)
+    match = _FORMATS[len(blob)].fullmatch(blob)
     if not match:
         raise ValueError(_OPEN_ERROR)
     address, encoded = match.groups()
     body = base64.urlsafe_b64decode(encoded)
+    if base64.urlsafe_b64encode(body).decode("ascii") != encoded:
+        raise ValueError(_OPEN_ERROR)
     salt = body[:_SALT_SIZE]
     start = _SALT_SIZE + _NONCE_SIZE
     nonce = body[_SALT_SIZE:start]
     header = blob[:_HEADER_SIZE].encode("ascii")
     try:
         keys = _cipher(password, salt).decrypt(nonce, body[start:], header)
-        pair = XiteKeyPair(master_seed=keys[:32], private_key=keys[32:])
+        if blob.startswith(INDEXED_PREFIX):
+            pair = XiteKeyPair.from_seed(keys[:32], int.from_bytes(keys[32:], "big"))
+        else:
+            pair = XiteKeyPair(master_seed=keys[:32], private_key=keys[32:])
         if pair.address == address:
             return pair
     except (InvalidTag, ValueError):

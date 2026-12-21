@@ -114,3 +114,60 @@ def test_bad_format_or_password_size_is_rejected_before_the_kdf(pair, backup, mo
             open_backup(backup, invalid)
         with pytest.raises(ValueError, match="Password must"):
             seal_backup(pair, invalid)
+
+
+@pytest.fixture(scope="module")
+def indexed():
+    pair = XiteKeyPair.from_seed(bytes(range(32)), 0)
+    return pair, seal_backup(pair, PASSWORD)
+
+
+def test_indexed_backup_encrypts_seed_and_exact_index(indexed):
+    pair, line = indexed
+    assert len(line) == xite_backup.INDEXED_LENGTH == 185
+    header, encoded = line.rsplit(":", 1)
+    assert header == f"epix-xite-v2:{pair.address}"
+    body = base64.urlsafe_b64decode(encoded)
+    assert len(body) == 80
+    kdf = Scrypt(salt=body[:16], length=32, n=131072, r=8, p=1)
+    cipher = AESGCM(kdf.derive(PASSWORD.encode("utf-8")))
+    plaintext = cipher.decrypt(body[16:28], body[28:], (header + ":").encode("ascii"))
+    assert plaintext == pair.master_seed + bytes(4)
+    assert open_backup(line, PASSWORD) == pair
+    assert pair.master_seed.hex() not in line and pair.private_key.hex() not in line
+
+
+def test_indexed_backup_rejects_tampering_and_noncanonical_base64(indexed):
+    pair, line = indexed
+    header, encoded = line.rsplit(":", 1)
+    damaged = bytearray(base64.urlsafe_b64decode(encoded))
+    damaged[-1] ^= 1
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    # Flip one unused padding bit. A permissive decoder yields the same body.
+    alternate = line[:-2] + alphabet[alphabet.index(line[-2]) ^ 1] + "="
+    other = XiteKeyPair.from_seed(pair.master_seed, 1)
+    for bad in (
+        alternate,
+        line.replace("v2:", "v1:", 1),
+        line.replace(pair.address, other.address),
+        header + ":" + base64.urlsafe_b64encode(damaged).decode("ascii"),
+    ):
+        with pytest.raises(ValueError, match=INVALID):
+            open_backup(bad, PASSWORD)
+    with pytest.raises(ValueError, match=INVALID):
+        open_backup(line, "wrong passphrase")
+
+
+def test_indexed_backup_checks_decrypted_index_and_address(indexed):
+    pair, line = indexed
+    header = (line.rsplit(":", 1)[0] + ":").encode("ascii")
+    salt = secrets.token_bytes(16)
+    kdf = Scrypt(salt=salt, length=32, n=131072, r=8, p=1)
+    cipher = AESGCM(kdf.derive(PASSWORD.encode("utf-8")))
+    for index in (1, 100_000_000):
+        nonce = secrets.token_bytes(12)
+        payload = pair.master_seed + index.to_bytes(4, "big")
+        ciphertext = cipher.encrypt(nonce, payload, header)
+        blob = header + base64.urlsafe_b64encode(salt + nonce + ciphertext)
+        with pytest.raises(ValueError, match=INVALID):
+            open_backup(blob.decode("ascii"), PASSWORD)

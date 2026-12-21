@@ -1,8 +1,7 @@
 # EpixVanity
 
-🚀 **High-performance vanity address generator for Epix blockchain**
-
-EpixVanity is a powerful, GPU-accelerated vanity address generator specifically designed for the Epix blockchain. It supports both CPU and GPU acceleration (CUDA/OpenCL) to generate custom addresses that match your desired patterns.
+Generate custom Epix chain wallet addresses and native hybrid EpixNet Xite
+addresses. Wallets support CPU, CUDA and OpenCL. Xite generation uses the CPU.
 
 ## EpixNet Xites
 
@@ -61,12 +60,26 @@ epix-server --data-dir ../publisher siteSign "$ADDRESS"
 epix-server --data-dir ../publisher siteVerify "$ADDRESS"
 ```
 
-To restore, run `xite init` in another new directory, then restore your
-published content from its own backup. The encrypted line contains only
-the dedicated profile seed and independent secp256k1 private key.
-Both are necessary. A wallet key, the owner key alone or the profile seed
-alone cannot restore this publisher. There is no recovery index for an
-external owner key.
+### Restore an indexed Xite
+
+Run `xite init` with your encrypted backup and a new data directory, then
+restore your published content from its own backup. The command creates a
+starter page. The encrypted line contains the publishing credentials only.
+
+Each new result has its own isolated profile. The signed `content.json`
+includes the original `address_index`. EpixNet can use that index and the
+matching profile master seed to recover the owner key and derive the
+same ML-DSA-65 key. The number and order of other Xites do not matter.
+Keep the encrypted backup and a separate copy of the signed root. A
+different profile's master seed cannot recover this Xite.
+
+Old `epix-xite-v1` backups remain readable. They contain an independent
+owner key alongside the seed. Keep both, since these Xites have no recovery
+index.
+
+For directory-only publishing, use **Manage → Directory publishing** in
+EpixNet. Grant the developer's own ML-DSA public key access to a directory.
+Keep the vanity backup and its passphrase with the owner.
 
 ### What the address verifies
 
@@ -76,14 +89,14 @@ using the same HKDF-SHA-256 inputs as EpixNet. The 63-character Bech32m
 address binds the compressed secp256k1 public key and the complete ML-DSA-65
 public key. EpixNet checks both signatures on the first root and every
 update. Together they count as one owner approval in a multisig policy.
-See [the publishing protocol](https://github.com/EpixZone/EpixNet/blob/8b986e7151a3929d3675311c802d242ef553aba6/docs/hybrid-publishing.md).
+See [the publishing protocol](https://github.com/EpixZone/EpixNet/blob/bea147127d3528c9f5c8da1c90ca2e7da5a8b682/docs/hybrid-publishing.md).
 
-The `epix-xite-v1` backup is specific to EpixVanity. Its authenticated
-header contains the version and address. Its body encodes a fresh
-16-byte salt, a 12-byte nonce and 64 bytes of encrypted key material
-with a 16-byte authentication tag. It uses scrypt (`N=131072, r=8, p=1`)
-and AES-256-GCM. Restore it through `xite init` before using the standard
-EpixNet signing commands.
+The `epix-xite-v2` backup is specific to EpixVanity. The version and address
+form its authenticated header. Its body encodes a fresh 16-byte salt,
+a 12-byte nonce, the encrypted 32-byte seed and 4-byte big-endian index,
+and a 16-byte authentication tag. Both backup versions use scrypt
+(`N=131072, r=8, p=1`) and AES-256-GCM. Restore through `xite init`
+before using the standard EpixNet signing commands.
 
 ### Test interoperability
 
@@ -93,8 +106,9 @@ EPIX_SERVER=/path/to/epix-server python -m pytest
 ```
 
 Without `EPIX_SERVER`, the suite still checks fixed Rust address vectors,
-backup authentication and profile handling. The live test also creates
-two temporary profiles, restores the same keys and signs a second update.
+backup authentication and profile handling. The live tests also verify
+Xites created by both implementations, restore indexed and legacy backups,
+and sign a second update with the recovered keys.
 
 ## ✨ Features
 

@@ -3,11 +3,13 @@
 import hashlib
 import secrets
 from dataclasses import dataclass, field
+from typing import Optional
 
 import bech32
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, mldsa
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from embit.bip32 import HDKey
 
 from .crypto import EpixCrypto
 
@@ -15,6 +17,7 @@ _CURVE = ec.SECP256K1()
 _SEED_DOMAIN = b"EpixNet/Xite/ML-DSA-65/publisher-seed/v2"
 _ADDRESS_DOMAIN = b"EpixNet/Xite/secp256k1+ML-DSA-65/v2\0"
 _BECH32M = 0x2BC830A3  # BIP 350
+_INDEX_LIMIT = 100_000_000
 
 
 def _check_bytes(value: bytes, size: int, name: str) -> None:
@@ -62,20 +65,26 @@ def account_address(private_key: bytes) -> str:
     return _account(_public_key(private_key, "account key"))
 
 
+def auth_index(address: str) -> int:
+    """EpixNet's per-Xite authentication child, separate from ownership."""
+    return int.from_bytes(address.encode("ascii"), "big") % _INDEX_LIMIT
+
+
 def _new_secret() -> bytes:
     return (1 + secrets.randbelow(_CURVE.group_order - 1)).to_bytes(32, "big")
 
 
 @dataclass(frozen=True, repr=False)
 class XiteKeyPair:
-    """One dedicated profile and its independent, non-indexed Xite owner key.
+    """An isolated publisher, optionally recoverable via a signed HD index.
 
-    Both secrets are required for recovery. Only public values are derived
-    and retained alongside them.
+    Direct construction represents an existing non-indexed v1 backup.
+    Use from_seed or generate for new, indexed EpixNet publishers.
     """
 
     master_seed: bytes = field(repr=False)
     private_key: bytes = field(repr=False)
+    address_index: Optional[int] = field(default=None, init=False)
     master_address: str = field(init=False, compare=False)
     owner_account: str = field(init=False, compare=False)
     secp256k1: bytes = field(init=False, compare=False)
@@ -88,7 +97,24 @@ class XiteKeyPair:
     @classmethod
     def generate(cls) -> "XiteKeyPair":
         """Create fresh keys without accessing an existing EpixNet profile."""
-        return cls(master_seed=_new_secret(), private_key=_new_secret())
+        while True:
+            index = secrets.randbelow(_INDEX_LIMIT)
+            pair = cls.from_seed(_new_secret(), index)
+            # The local auth key also uses a direct BIP32 child. Never
+            # assign it the owner's authority, even on an index collision.
+            if index != auth_index(pair.address):
+                return pair
+
+    @classmethod
+    def from_seed(cls, master_seed: bytes, address_index: int) -> "XiteKeyPair":
+        """Reproduce epix_user::User::new_xite_data at a signed index."""
+        _check_bytes(master_seed, 32, "master_seed")
+        if type(address_index) is not int or not 0 <= address_index < _INDEX_LIMIT:
+            raise ValueError("Invalid EpixNet address_index")
+        owner = HDKey.from_seed(master_seed).child(address_index).secret
+        pair = cls(master_seed=master_seed, private_key=owner)
+        object.__setattr__(pair, "address_index", address_index)
+        return pair
 
     def __post_init__(self) -> None:
         master = _public_key(self.master_seed, "master_seed")
