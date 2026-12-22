@@ -16,7 +16,7 @@ from ..utils.logging import ProgressLogger, get_logger
 
 def _multiprocessing_worker(args):
     """Worker function for multiprocessing-based generation."""
-    config_dict, pattern_dict, worker_id, timeout, max_attempts = args
+    config_dict, pattern_dict, worker_id, deadline, max_attempts = args
 
     # Recreate objects from dictionaries (needed for multiprocessing)
     from .config import EpixConfig
@@ -35,17 +35,17 @@ def _multiprocessing_worker(args):
     )
 
     attempts = 0
-    start_time = time.time()
+    start_time = time.monotonic()
     max_worker_attempts = 100000  # Each worker tries this many before returning
 
     # Try up to max_worker_attempts, then return to allow checking other workers
     for _ in range(max_worker_attempts):
         # Check user-specified timeout (only if set)
-        if timeout and (time.time() - start_time) >= timeout:
+        if deadline is not None and time.monotonic() >= deadline:
             break
 
         # Check user-specified max attempts (only if set)
-        if max_attempts and attempts >= max_attempts:
+        if max_attempts is not None and attempts >= max_attempts:
             break
 
         try:
@@ -65,7 +65,7 @@ def _multiprocessing_worker(args):
                         'eth_address': keypair.eth_address
                     },
                     'attempts': attempts,
-                    'elapsed_time': time.time() - start_time,
+                    'elapsed_time': time.monotonic() - start_time,
                     'worker_id': worker_id
                 }
 
@@ -76,7 +76,7 @@ def _multiprocessing_worker(args):
     return {
         'success': False,
         'attempts': attempts,
-        'elapsed_time': time.time() - start_time,
+        'elapsed_time': time.monotonic() - start_time,
         'worker_id': worker_id
     }
 
@@ -155,7 +155,7 @@ class VanityGenerator:
         self._stop_generation.clear()
         self._generation_active = True
         
-        start_time = time.time()
+        start_time = time.monotonic()
         result = None
         
         try:
@@ -173,7 +173,7 @@ class VanityGenerator:
         
         # Return result or timeout/failure
         if result:
-            elapsed_time = time.time() - start_time
+            elapsed_time = time.monotonic() - start_time
             self.progress_logger.log_success(
                 result.keypair.address,
                 self.crypto.private_key_to_hex(result.keypair.private_key),
@@ -183,12 +183,12 @@ class VanityGenerator:
             )
             return result
         else:
-            elapsed_time = time.time() - start_time
+            elapsed_time = time.monotonic() - start_time
             stats = self.performance_monitor.get_stats()
             
-            if timeout and elapsed_time >= timeout:
+            if timeout is not None and elapsed_time >= timeout:
                 error_msg = f"Timeout reached after {elapsed_time:.1f}s ({stats.total_attempts:,} attempts)"
-            elif max_attempts and stats.total_attempts >= max_attempts:
+            elif max_attempts is not None and stats.total_attempts >= max_attempts:
                 error_msg = f"Max attempts reached: {max_attempts:,}"
             else:
                 error_msg = "Generation stopped without finding a match"
@@ -219,12 +219,12 @@ class VanityGenerator:
         attempts = 0
         batch_size = 10000  # Larger batch size for better performance
         local_batch_attempts = 0
-        last_stats_check = time.time()
+        last_stats_check = time.monotonic()
         stats_check_interval = 1.0  # Check stats only once per second
 
         while not self._stop_generation.is_set():
             # Check timeout and max attempts less frequently
-            current_time = time.time()
+            current_time = time.monotonic()
             if current_time - last_stats_check >= stats_check_interval:
                 if timeout and (current_time - start_time) >= timeout:
                     break
@@ -253,7 +253,7 @@ class VanityGenerator:
                             success=True,
                             keypair=keypair,
                             attempts=attempts,
-                            elapsed_time=time.time() - start_time
+                            elapsed_time=time.monotonic() - start_time
                         )
 
                 except Exception as e:
@@ -310,65 +310,61 @@ class VanityGenerator:
             'case_sensitive': pattern.case_sensitive
         }
 
-        # Prepare worker arguments
-        worker_args = []
-        for worker_id in range(self.num_threads):
-            worker_args.append((
-                config_dict,
-                pattern_dict,
-                worker_id,
-                timeout,  # timeout per worker (None = no timeout)
-                None  # max_attempts per worker (None = unlimited, let processes run until match found)
-            ))
+        # Reserve a disjoint share of the caller's budget for each process.
+        # Queueing and every subsequent batch count toward the same deadline.
+        deadline = None if timeout is None else start_time + timeout
+        remaining: List[Optional[int]] = [None] * self.num_threads
+        if max_attempts is not None:
+            share, extra = divmod(max_attempts, self.num_threads)
+            remaining = [share + (i < extra) for i in range(self.num_threads)]
 
-        # Use multiprocessing with worker restart capability
         with ProcessPoolExecutor(max_workers=self.num_threads) as executor:
-            futures = [executor.submit(_multiprocessing_worker, args) for args in worker_args]
-            active_futures = set(futures)
+            active_futures = set()
 
-            # Keep checking for results and restart workers as needed
+            def submit(worker_id: int) -> None:
+                if self._stop_generation.is_set():
+                    return
+                if deadline is not None and time.monotonic() >= deadline:
+                    return
+                limit = remaining[worker_id]
+                if limit is not None and limit <= 0:
+                    return
+                args = (config_dict, pattern_dict, worker_id, deadline, limit)
+                active_futures.add(executor.submit(_multiprocessing_worker, args))
+
+            for worker_id in range(self.num_threads):
+                submit(worker_id)
+
             while active_futures:
-                # Wait for any worker to complete
                 for future in as_completed(active_futures.copy()):
                     active_futures.remove(future)
-
                     try:
                         worker_result = future.result()
-                        if worker_result['success']:
-                            # Found a match! Cancel all other futures immediately
-                            for other_future in active_futures:
-                                other_future.cancel()
-
-                            # Recreate KeyPair object
-                            keypair_data = worker_result['keypair']
-                            keypair = KeyPair(
-                                private_key=keypair_data['private_key'],
-                                public_key=keypair_data['public_key'],
-                                address=keypair_data['address'],
-                                eth_address=keypair_data['eth_address']
-                            )
-
-                            return GenerationResult(
-                                success=True,
-                                keypair=keypair,
-                                attempts=worker_result['attempts'],
-                                elapsed_time=worker_result['elapsed_time']
-                            )
-                        else:
-                            # Worker completed without finding match, restart it
-                            worker_id = worker_result['worker_id']
-                            new_args = worker_args[worker_id]
-                            new_future = executor.submit(_multiprocessing_worker, new_args)
-                            active_futures.add(new_future)
-
                     except Exception as e:
+                        # A failed process cannot report how much it consumed.
                         self.logger.error(f"Worker process error: {e}")
-                        # Restart failed worker
-                        # Find which worker this was and restart it
-                        for i, args in enumerate(worker_args):
-                            new_future = executor.submit(_multiprocessing_worker, args)
-                            active_futures.add(new_future)
-                            break  # Only restart one worker for this error
+                        continue
+
+                    attempts = worker_result['attempts']
+                    self.performance_monitor.update_attempts(attempts, int(worker_result['success']))
+                    if worker_result['success']:
+                        for other_future in active_futures:
+                            other_future.cancel()
+                        return GenerationResult(
+                            success=True,
+                            keypair=KeyPair(**worker_result['keypair']),
+                            attempts=self.performance_monitor.get_stats().total_attempts,
+                            elapsed_time=time.monotonic() - start_time
+                        )
+
+                    # Never restart a batch that made no progress.
+                    if not attempts:
+                        continue
+                    worker_id = worker_result['worker_id']
+                    limit = remaining[worker_id]
+                    if limit is not None:
+                        remaining[worker_id] = limit - attempts
+                    submit(worker_id)
 
         return None
 

@@ -178,6 +178,8 @@ generated_addresses/
 # Private keys and wallets (NEVER commit these!)
 *.key
 *.wallet
+*.epixkey
+**/private/users.json
 *.priv
 private_keys/
 wallets/

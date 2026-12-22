@@ -1,8 +1,114 @@
 # EpixVanity
 
-🚀 **High-performance vanity address generator for Epix blockchain**
+Generate custom Epix chain wallet addresses and native hybrid EpixNet Xite
+addresses. Wallets support CPU, CUDA and OpenCL. Xite generation uses the CPU.
 
-EpixVanity is a powerful, GPU-accelerated vanity address generator specifically designed for the Epix blockchain. It supports both CPU and GPU acceleration (CUDA/OpenCL) to generate custom addresses that match your desired patterns.
+## EpixNet Xites
+
+Use `epix-vanity xite` for native Xites on an EpixNet build with
+[hybrid address support](https://github.com/EpixZone/EpixNet/pull/887).
+The ordinary `epix-vanity generate` command continues to create chain wallets.
+A Xite address cannot receive funds.
+
+### Generate an encrypted publishing backup
+
+Use a virtual environment with Python 3.11 or newer for the commands below.
+Run from this checkout.
+
+```sh
+python -m pip install ".[xite]"
+epix-vanity xite generate dev --timeout 120 --output ../publisher.epixkey
+```
+
+This example looks for a 63-character address starting with `epix1dev`.
+The pattern applies to the part after `epix1`. Choose a short pattern from
+`qpzry9x8gf2tvdw0s3jn54khce6mua7l`. You can also use `--type suffix`,
+`--type contains` or `--type regex`. Use `--max-attempts` or `--timeout`
+to stop a long search. Xite generation runs on the CPU. The GPU options
+and chain-specific address prefixes apply to wallet generation.
+
+The prompt asks you to confirm a passphrase of at least 12 characters.
+Keep a long, unique passphrase separate from the backup. Use
+`--show-backup` in place of `--output FILE` to copy the encrypted line
+without creating a file. The line will remain in your terminal history
+or scrollback if the terminal records output. Its header reveals the
+public Xite address. Keep the backup private and outside published files. Never give it to a
+developer or a co-signer. It grants control of the entire Xite.
+
+### Create a new publishing profile
+
+Use a trusted local `epix-server` binary. Choose a **new** directory on
+a private, preferably encrypted volume. This step intentionally writes
+**decrypted keys** into the new profile's `private/users.json`. Skip it
+on a computer that must never store publishing keys.
+
+```sh
+epix-vanity xite init --backup ../publisher.epixkey --data-dir ../publisher --server /path/to/epix-server
+```
+
+Omit `--backup` to paste the encrypted line at a hidden prompt. After
+authentication the command creates a new profile, asks EpixNet to sign
+a starter page and runs `siteVerify`. It checks both public keys against
+the generated address. It does not publish anything or edit your existing
+profile. Copy only the content you want to share into
+`../publisher/data/<address>/`. Keep your backup and `private/` outside it.
+
+After editing the page, replace `$ADDRESS` with the generated Xite address.
+
+```sh
+epix-server --data-dir ../publisher siteSign "$ADDRESS"
+epix-server --data-dir ../publisher siteVerify "$ADDRESS"
+```
+
+### Restore an indexed Xite
+
+Run `xite init` with your encrypted backup and a new data directory, then
+restore your published content from its own backup. The command creates a
+starter page. The encrypted line contains the publishing credentials only.
+
+Each new result has its own isolated profile. The signed `content.json`
+includes the original `address_index`. EpixNet can use that index and the
+matching profile master seed to recover the owner key and derive the
+same ML-DSA-65 key. The number and order of other Xites do not matter.
+Keep the encrypted backup and a separate copy of the signed root. A
+different profile's master seed cannot recover this Xite.
+
+Old `epix-xite-v1` backups remain readable. They contain an independent
+owner key alongside the seed. Keep both, since these Xites have no recovery
+index.
+
+For directory-only publishing, use **Manage → Directory publishing** in
+EpixNet. Grant the developer's own ML-DSA public key access to a directory.
+Keep the vanity backup and its passphrase with the owner.
+
+### What the address verifies
+
+EpixVanity creates a fresh profile for the Xite. It never needs your
+existing master seed. The profile derives its ML-DSA-65 signing seed
+using the same HKDF-SHA-256 inputs as EpixNet. The 63-character Bech32m
+address binds the compressed secp256k1 public key and the complete ML-DSA-65
+public key. EpixNet checks both signatures on the first root and every
+update. Together they count as one owner approval in a multisig policy.
+See [the publishing protocol](https://github.com/EpixZone/EpixNet/blob/bea147127d3528c9f5c8da1c90ca2e7da5a8b682/docs/hybrid-publishing.md).
+
+The `epix-xite-v2` backup is specific to EpixVanity. The version and address
+form its authenticated header. Its body encodes a fresh 16-byte salt,
+a 12-byte nonce, the encrypted 32-byte seed and 4-byte big-endian index,
+and a 16-byte authentication tag. Both backup versions use scrypt
+(`N=131072, r=8, p=1`) and AES-256-GCM. Restore through `xite init`
+before using the standard EpixNet signing commands.
+
+### Test interoperability
+
+```sh
+python -m pip install ".[dev,xite]"
+EPIX_SERVER=/path/to/epix-server python -m pytest
+```
+
+Without `EPIX_SERVER`, the suite still checks fixed Rust address vectors,
+backup authentication and profile handling. The live tests also verify
+Xites created by both implementations, restore indexed and legacy backups,
+and sign a second update with the recovered keys.
 
 ## ✨ Features
 
@@ -117,7 +223,7 @@ config = EpixConfig.default_testnet()
 generator = VanityGenerator(config=config)
 
 # Create pattern
-pattern = Pattern("abc", PatternType.PREFIX)
+pattern = Pattern("ace", PatternType.PREFIX)
 
 # Generate vanity address
 result = generator.generate_vanity_address(pattern)
@@ -154,10 +260,10 @@ epix-vanity generate [PATTERN] [OPTIONS]
 
 ```bash
 # Basic prefix search
-epix-vanity generate abc
+epix-vanity generate ace
 
 # Case-sensitive suffix search
-epix-vanity generate XYZ --type suffix --case-sensitive
+epix-vanity generate xyz --type suffix --case-sensitive
 
 # Regex pattern with timeout
 epix-vanity generate "^[0-9]{4}" --type regex --timeout 300
@@ -190,8 +296,8 @@ epix-vanity suggest bitcoin
 Addresses that start with the specified pattern:
 
 ```bash
-epix-vanity generate abc --type prefix
-# Generates: epixabc1234567890...
+epix-vanity generate ace --type prefix
+# Generates: epix1ace234567890...
 ```
 
 #### 2. Suffix Patterns
@@ -218,7 +324,7 @@ Advanced pattern matching using regular expressions:
 
 ```bash
 epix-vanity generate "^[0-9]{4}" --type regex
-# Generates: epix1234abcdef...
+# Generates: epix12345acdef...
 ```
 
 ### GPU Acceleration
@@ -235,7 +341,7 @@ epix-vanity generate "^[0-9]{4}" --type regex
 3. Use CUDA acceleration:
 
    ```bash
-   epix-vanity generate abc --gpu cuda
+   epix-vanity generate ace --gpu cuda
    ```
 
 #### OpenCL Setup
@@ -250,7 +356,7 @@ epix-vanity generate "^[0-9]{4}" --type regex
 3. Use OpenCL acceleration:
 
    ```bash
-   epix-vanity generate abc --gpu opencl
+   epix-vanity generate ace --gpu opencl
    ```
 
 ## 📊 Performance
@@ -308,7 +414,7 @@ Create a custom configuration file:
 Use with CLI:
 
 ```bash
-epix-vanity --config custom_config.json generate abc
+epix-vanity --config custom_config.json generate ace
 ```
 
 ### Environment Variables
