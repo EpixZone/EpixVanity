@@ -53,7 +53,7 @@ def main():
         )
         
         if result.success:
-            print("\n🎉 SUCCESS!")
+            print("\nSUCCESS!")
             print(f"Address: {result.keypair.address}")
             print(f"Ethereum Address: {result.keypair.eth_address}")
             print(f"Private Key: {result.keypair.private_key.hex()}")
@@ -64,7 +64,7 @@ def main():
                 rate = result.attempts / result.elapsed_time
                 print(f"Rate: {rate:.0f} attempts/s")
         else:
-            print(f"\n❌ Failed: {result.error}")
+            print(f"\nFailed: {result.error}")
             print(f"Attempts: {result.attempts:,}")
             print(f"Time: {result.elapsed_time:.2f}s")
     

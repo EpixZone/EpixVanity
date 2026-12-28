@@ -131,7 +131,7 @@ def test_pattern_matching():
             
             for address in test_addresses:
                 matches = pattern_validator.matches_pattern(address, pattern)
-                status = "✓" if matches else "✗"
+                status = "[match]" if matches else "[no match]"
                 print(f"  {status} {address}")
             print()
         
