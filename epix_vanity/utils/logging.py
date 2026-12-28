@@ -145,7 +145,7 @@ class ProgressLogger:
         pattern: str
     ) -> None:
         """Log successful vanity address generation."""
-        self.logger.info(f"🎉 SUCCESS! Found vanity address matching '{pattern}'")
+        self.logger.info(f"SUCCESS! Found vanity address matching '{pattern}'")
         self.logger.info(f"Address: {address}")
         self.logger.info(f"Private Key: {private_key}")
         self.logger.info(f"Found after {attempts:,} attempts in {elapsed_time:.1f}s")

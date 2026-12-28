@@ -182,12 +182,13 @@ def generate(
         
         # Display results
         if result.success:
-            console.print("\n[bold green]🎉 SUCCESS![/bold green]")
+            console.print("\n[bold green]SUCCESS![/bold green]")
             
             # Create results table
             table = Table(title="Vanity Address Generated")
             table.add_column("Field", style="cyan")
-            table.add_column("Value", style="green")
+            # Fold long values. Truncating would hide part of the private key.
+            table.add_column("Value", style="green", overflow="fold")
             
             table.add_row("Address", result.keypair.address)
             table.add_row("Ethereum Address", result.keypair.eth_address)
@@ -207,7 +208,7 @@ def generate(
                 console.print(f"\n[green]Results saved to {output}[/green]")
         
         else:
-            console.print(f"\n[red]❌ FAILED: {result.error}[/red]")
+            console.print(f"\n[red]FAILED: {result.error}[/red]")
             if result.attempts > 0:
                 console.print(f"Attempted {result.attempts:,} addresses in {result.elapsed_time:.2f}s")
     
@@ -388,8 +389,21 @@ def save_result(result, output_path: str, format_type: str, pattern: str) -> Non
 cli.add_command(xite)
 
 
+def _escape_unprintable_output() -> None:
+    """Escape characters the console code page lacks, as stderr already does.
+
+    Windows pipes, including Git Bash, use a legacy code page. Python's default
+    error handlers raise on an unprintable character and lose the result.
+    """
+    # Windows defaults to surrogateescape, which only helps with undecodable bytes.
+    raises = getattr(sys.stdout, "errors", None) in ("strict", "surrogateescape")
+    if raises and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
+
+
 def main():
     """Main entry point."""
+    _escape_unprintable_output()
     cli()
 
 

@@ -54,7 +54,7 @@ def test_cuda():
         )
         
         if result.success:
-            print("🎉 CUDA SUCCESS!")
+            print("CUDA SUCCESS!")
             print(f"Address: {result.keypair.address}")
             print(f"Attempts: {result.attempts:,}")
             print(f"Time: {result.elapsed_time:.2f}s")
@@ -115,7 +115,7 @@ def test_opencl():
         )
         
         if result.success:
-            print("🎉 OpenCL SUCCESS!")
+            print("OpenCL SUCCESS!")
             print(f"Address: {result.keypair.address}")
             print(f"Attempts: {result.attempts:,}")
             print(f"Time: {result.elapsed_time:.2f}s")
